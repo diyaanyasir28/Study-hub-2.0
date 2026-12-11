@@ -1,94 +1,103 @@
- "use client";
+"use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabase";
 
-type Section = "overview" | "subjects" | "schedule" | "tests" | "notes" | "lectures" | "chat" | "progress" | "settings";
-type Message = { id: number; author: string; text: string; time: string };
+type ChatMessage = {
+  id: string;
+  content: string;
+  created_at: string;
+  user_id: string;
+};
 
-const nav: { id: Section; icon: string; label: string }[] = [
-  { id: "overview", icon: "⌂", label: "Overview" },
-  { id: "subjects", icon: "▤", label: "My subjects" },
-  { id: "schedule", icon: "▦", label: "My schedule" },
-  { id: "tests", icon: "✓", label: "Tests & exams" },
-  { id: "notes", icon: "✎", label: "Notes" },
-  { id: "lectures", icon: "▷", label: "Lectures" },
-  { id: "chat", icon: "☷", label: "Group chat" },
-  { id: "progress", icon: "◷", label: "Progress" },
-  { id: "settings", icon: "⚙", label: "Settings" }
+type Section =
+  | "overview"
+  | "subjects"
+  | "schedule"
+  | "tests"
+  | "notes"
+  | "lectures"
+  | "progress"
+  | "chat"
+  | "settings";
+
+const navigation: { id: Section; label: string; icon: string }[] = [
+  { id: "overview", label: "Overview", icon: "⌂" },
+  { id: "subjects", label: "My subjects", icon: "▤" },
+  { id: "schedule", label: "Study planner", icon: "▦" },
+  { id: "tests", label: "Tests & MCQs", icon: "✓" },
+  { id: "notes", label: "Notes", icon: "▧" },
+  { id: "lectures", label: "Lectures", icon: "▷" },
+  { id: "progress", label: "Progress", icon: "↗" },
+  { id: "chat", label: "Group chat", icon: "☏" },
+  { id: "settings", label: "Settings", icon: "⚙" },
 ];
 
 export default function Home() {
   const [section, setSection] = useState<Section>("overview");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
-  const [stream, setStream] = useState("ICS");
-  const [fscTrack, setFscTrack] = useState("Pre-Medical");
+  const [board, setBoard] = useState<"ICS" | "FSc">("ICS");
+  const [fscTrack, setFscTrack] = useState<"Pre-Medical" | "Pre-Engineering">(
+    "Pre-Engineering"
+  );
   const [subjects, setSubjects] = useState<string[]>([]);
-  const [subjectInput, setSubjectInput] = useState("");
-  const [messages, setMessages] = useState<Message[]>([]);
+  const [newSubject, setNewSubject] = useState("");
+  const [userEmail, setUserEmail] = useState("");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authNotice, setAuthNotice] = useState("");
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [messageInput, setMessageInput] = useState("");
-  const [displayName, setDisplayName] = useState("Student");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [userEmail, setUserEmail] = useState<string | null>(null);
-  const [authMessage, setAuthMessage] = useState("");
-  const [chatNotice, setChatNotice] = useState("Connect Supabase to enable shared group chat between accounts.");
+  const [chatNotice, setChatNotice] = useState("");
+  const [loadingChat, setLoadingChat] = useState(false);
 
   useEffect(() => {
-    const savedTheme = localStorage.getItem("studyhub-theme");
+    const savedTheme = window.localStorage.getItem("studyhub-theme");
+    const savedSubjects = window.localStorage.getItem("studyhub-subjects");
+    const savedBoard = window.localStorage.getItem("studyhub-board");
+
     if (savedTheme === "light" || savedTheme === "dark") setTheme(savedTheme);
-    const savedSubjects = localStorage.getItem("studyhub-subjects");
-    if (savedSubjects) setSubjects(JSON.parse(savedSubjects));
+    if (savedSubjects) {
+      try {
+        const parsed: unknown = JSON.parse(savedSubjects);
+        if (Array.isArray(parsed)) setSubjects(parsed.filter((x) => typeof x === "string"));
+      } catch {
+        window.localStorage.removeItem("studyhub-subjects");
+      }
+    }
+    if (savedBoard === "ICS" || savedBoard === "FSc") setBoard(savedBoard);
+
     if (supabase) {
-      supabase.auth.getSession().then(({ data }) => setUserEmail(data.session?.user.email ?? null));
-      const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => setUserEmail(session?.user.email ?? null));
+      supabase.auth.getUser().then(({ data }) => {
+        setUserEmail(data.user?.email ?? "");
+      });
+      const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+        setUserEmail(session?.user?.email ?? "");
+      });
       return () => listener.subscription.unsubscribe();
     }
   }, []);
 
   useEffect(() => {
-    localStorage.setItem("studyhub-theme", theme);
-    document.documentElement.dataset.theme = theme;
+    window.localStorage.setItem("studyhub-theme", theme);
   }, [theme]);
 
   useEffect(() => {
-    localStorage.setItem("studyhub-subjects", JSON.stringify(subjects));
+    window.localStorage.setItem("studyhub-subjects", JSON.stringify(subjects));
   }, [subjects]);
 
-  async function signIn(mode: "login" | "signup") {
-    if (!supabase) {
-      setAuthMessage("Supabase is not connected yet. We'll connect it in the setup step.");
-      return;
-    }
-    const result = mode === "signup"
-      ? await supabase.auth.signUp({ email, password })
-      : await supabase.auth.signInWithPassword({ email, password });
-    setAuthMessage(result.error?.message ?? (mode === "signup" ? "Check your email to confirm your account." : "Signed in."));
-  }
-
-  async function signOut() {
-    if (supabase) await supabase.auth.signOut();
-  }
-
-  async function sendMessage() {
-    if (!messageInput.trim()) return;
-    if (!supabase || !userEmail) {
-      setChatNotice("Sign in and connect Supabase to send messages to everyone in your group.");
-      return;
-    }
-    const { error } = await supabase.from("chat_messages").insert({ room: "general", content: messageInput.trim() });
-    if (error) setChatNotice(error.message);
-    else setMessageInput("");
-  }
-
   useEffect(() => {
-  
+    window.localStorage.setItem("studyhub-board", board);
+  }, [board]);
+
   useEffect(() => {
     if (!supabase || !userEmail || section !== "chat") return;
 
     let active = true;
+    setLoadingChat(true);
+    setChatNotice("");
 
-    const load = async () => {
+    const loadMessages = async () => {
       const { data, error } = await supabase
         .from("chat_messages")
         .select("id, content, created_at, user_id")
@@ -99,122 +108,345 @@ export default function Home() {
       if (!active) return;
 
       if (error) {
-        setChatNotice("Chat setup is not complete yet. Run the supplied Supabase SQL setup.");
+        setChatNotice("Couldn't load messages. Check that the chat SQL setup has been run.");
       } else {
-        const { data: authData } = await supabase.auth.getUser();
-
-        setMessages((data ?? []).map((m: any) => ({
-          id: m.id,
-          author: m.user_id === authData.user?.id ? "You" : "Member",
-          text: m.content,
-          time: new Date(m.created_at).toLocaleTimeString([], {
-            hour: "2-digit",
-            minute: "2-digit"
-          })
-        })));
+        setChatMessages((data ?? []) as ChatMessage[]);
       }
+      setLoadingChat(false);
     };
 
-    load();
+    void loadMessages();
 
     const channel = supabase
       .channel("studyhub-general-chat")
       .on(
         "postgres_changes",
         {
-          event: "INSERT",
+          event: "*",
           schema: "public",
           table: "chat_messages",
-          filter: "room=eq.general"
+          filter: "room=eq.general",
         },
-        () => load()
+        () => {
+          void loadMessages();
+        }
       )
       .subscribe();
 
     return () => {
       active = false;
-      supabase.removeChannel(channel);
+      void supabase.removeChannel(channel);
     };
   }, [userEmail, section]);
 
-    let active = true;
-    const load = async () => {
-  const load = async () => {
-  if (!supabase) {
-    setChatNotice("Supabase connection is not configured.");
-    return;
+  const title = useMemo(
+    () => navigation.find((item) => item.id === section)?.label ?? "Overview",
+    [section]
+  );
+
+  async function signInOrSignUp(mode: "signin" | "signup") {
+    if (!supabase) {
+      setAuthNotice("Supabase isn't configured yet. Add the two public environment variables in Vercel.");
+      return;
+    }
+    if (!authEmail.trim() || !authPassword) {
+      setAuthNotice("Enter your email and password first.");
+      return;
+    }
+
+    setAuthNotice("Please wait...");
+    const result =
+      mode === "signup"
+        ? await supabase.auth.signUp({ email: authEmail.trim(), password: authPassword })
+        : await supabase.auth.signInWithPassword({
+            email: authEmail.trim(),
+            password: authPassword,
+          });
+
+    if (result.error) setAuthNotice(result.error.message);
+    else if (mode === "signup") {
+      setAuthNotice("Account created. Check your email if confirmation is required.");
+    } else {
+      setAuthNotice("You're signed in.");
+      setUserEmail(result.data.user?.email ?? "");
+    }
   }
 
-  const { data, error } = await supabase
-    .from("chat_messages")
-    .select("id, content, created_at, user_id")
-    .eq("room", "general")
-    .order("created_at", { ascending: true })
-    .limit(100);
-
-  if (!active) return;
-
-  if (error) {
-    setChatNotice("Chat setup is not complete yet. Run the supplied Supabase SQL setup.");
-  } else {
-    const { data: authData } = await supabase.auth.getUser();
-
-    setMessages((data ?? []).map((m: any) => ({
-      id: m.id,
-      author: m.user_id === authData.user?.id ? "You" : "Member",
-      text: m.content,
-      time: new Date(m.created_at).toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit"
-      })
-    })));
+  async function signOut() {
+    if (!supabase) return;
+    await supabase.auth.signOut();
+    setUserEmail("");
+    setSection("overview");
   }
-};
-    load();
-    const channel = supabase.channel("studyhub-general-chat").on("postgres_changes", { event: "INSERT", schema: "public", table: "chat_messages", filter: "room=eq.general" }, () => load()).subscribe();
-    return () => { active = false; supabase.removeChannel(channel); };
-  }, [userEmail, section]);
 
-  const title = nav.find(n => n.id === section)?.label ?? "Overview";
+  async function sendMessage() {
+    const content = messageInput.trim();
+    if (!content) return;
+    if (!supabase || !userEmail) {
+      setChatNotice("Sign in and connect Supabase before sending messages.");
+      return;
+    }
+
+    const { error } = await supabase.from("chat_messages").insert({
+      room: "general",
+      content,
+    });
+
+    if (error) setChatNotice(error.message);
+    else setMessageInput("");
+  }
+
+  function addSubject() {
+    const value = newSubject.trim();
+    if (!value || subjects.some((subject) => subject.toLowerCase() === value.toLowerCase())) {
+      return;
+    }
+    setSubjects((current) => [...current, value]);
+    setNewSubject("");
+  }
 
   return (
-    <main className="shell" data-theme={theme}>
+    <div className={`studyhub ${theme}`}>
       <aside className="sidebar">
-        <div className="brand"><div className="brand-mark">S</div><div><strong>StudyHub</strong><small>LEARN YOUR WAY</small></div></div>
-        <div className="profile"><div className="avatar">✦</div><div><b>{displayName}</b><small>{userEmail ?? "Guest workspace"}</small></div></div>
-        <div className="nav-label">WORKSPACE</div>
-        <nav>{nav.map(item => <button key={item.id} className={section === item.id ? "nav-item active" : "nav-item"} onClick={() => setSection(item.id)}><span>{item.icon}</span>{item.label}{item.id === "chat" && <i>NEW</i>}</button>)}</nav>
-        <div className="sidebar-bottom"><div className="mini-card"><span>✧</span><b>Your pace, your plan.</b><small>Build a routine that works for you.</small></div><button className="theme-toggle" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? "☀ Switch to light" : "☾ Switch to dark"}</button></div>
+        <div className="brand">
+          <div className="brand-mark">S</div>
+          <div>
+            <strong>StudyHub</strong>
+            <span>YOUR STUDY SPACE</span>
+          </div>
+        </div>
+
+        <div className="sidebar-label">WORKSPACE</div>
+        <nav className="nav-list">
+          {navigation.map((item) => (
+            <button
+              className={`nav-item ${section === item.id ? "active" : ""}`}
+              key={item.id}
+              onClick={() => setSection(item.id)}
+              type="button"
+            >
+              <span className="nav-icon">{item.icon}</span>
+              {item.label}
+            </button>
+          ))}
+        </nav>
+
+        <div className="sidebar-bottom">
+          <div className="profile-dot">{userEmail ? userEmail[0].toUpperCase() : "S"}</div>
+          <div className="profile-copy">
+            <strong>{userEmail || "Guest learner"}</strong>
+            <span>{userEmail ? "Signed in" : "Not signed in"}</span>
+          </div>
+        </div>
       </aside>
 
-      <section className="workspace">
-        <header className="topbar"><div><span className="eyebrow">YOUR LEARNING SPACE</span><h1>{title}</h1></div><div className="top-actions"><span className="status-dot"></span><span className="signed">{userEmail ?? "Not signed in"}</span>{userEmail ? <button className="outline-btn" onClick={signOut}>Sign out</button> : <button className="outline-btn" onClick={() => setSection("settings")}>Set up account</button>}</div></header>
+      <main className="main-area">
+        <header className="topbar">
+          <div>
+            <span className="eyebrow">STUDY WORKSPACE</span>
+            <h1>{title}</h1>
+          </div>
+          <div className="topbar-actions">
+            <button
+              className="subtle-button"
+              type="button"
+              onClick={() => setTheme((current) => (current === "dark" ? "light" : "dark"))}
+            >
+              {theme === "dark" ? "☀ Light mode" : "☾ Dark mode"}
+            </button>
+            <span className="board-pill">{board}</span>
+          </div>
+        </header>
 
-        {section === "overview" && <div className="content">
-          <div className="welcome"><div><span className="eyebrow">WELCOME TO YOUR SPACE</span><h2>Make today count<span>.</span></h2><p>A calmer place to learn, revise and keep track of what matters.</p></div><div className="welcome-art">✦</div></div>
-          <div className="stream-panel"><div><b>Choose your study stream</b><p>Change this whenever you need.</p></div><div className="stream-controls"><button className={stream === "ICS" ? "pill selected" : "pill"} onClick={() => setStream("ICS")}>ICS</button><button className={stream === "FSc" ? "pill selected" : "pill"} onClick={() => setStream("FSc")}>FSc</button>{stream === "FSc" && <select value={fscTrack} onChange={e => setFscTrack(e.target.value)}><option>Pre-Medical</option><option>Pre-Engineering</option></select>}</div></div>
-          <div className="stat-grid"><div className="stat-card"><span>SUBJECTS</span><strong>{subjects.length}</strong><small>Chosen by you</small></div><div className="stat-card"><span>STUDY STREAM</span><strong>{stream}</strong><small>{stream === "FSc" ? fscTrack : "Computer Science"}</small></div><div className="stat-card"><span>GROUP CHAT</span><strong>01</strong><small>General study room</small></div></div>
-          <div className="section-heading"><div><h3>Your workspace</h3><p>Choose a space to get started.</p></div></div>
-          <div className="tile-grid">{nav.filter(n => n.id !== "overview" && n.id !== "settings").map(n => <button className="feature-tile" key={n.id} onClick={() => setSection(n.id)}><span className="tile-icon">{n.icon}</span><b>{n.label}</b><small>Open workspace <span>↗</span></small></button>)}</div>
-        </div>}
+        {section === "overview" && (
+          <section className="content-grid">
+            <div className="welcome-card">
+              <span className="eyebrow">YOUR LEARNING SPACE</span>
+              <h2>Make today count.</h2>
+              <p>Your subjects, study plans, notes and group learning, all in one place.</p>
+              <button className="primary-button" onClick={() => setSection("subjects")} type="button">
+                Set up my subjects →
+              </button>
+            </div>
+            <div className="stat-card">
+              <span className="eyebrow">MY SUBJECTS</span>
+              <strong>{subjects.length}</strong>
+              <span>Subjects you've added</span>
+            </div>
+            <div className="feature-card">
+              <span className="feature-icon">▦</span>
+              <h3>Plan your study</h3>
+              <p>Create your own schedule when you're ready.</p>
+              <button className="text-button" onClick={() => setSection("schedule")} type="button">Open planner →</button>
+            </div>
+            <div className="feature-card">
+              <span className="feature-icon">☏</span>
+              <h3>Study together</h3>
+              <p>Join the general group chat with your account.</p>
+              <button className="text-button" onClick={() => setSection("chat")} type="button">Open group chat →</button>
+            </div>
+          </section>
+        )}
 
-        {section === "subjects" && <div className="content"><div className="intro-card"><h2>Your subjects, your choice.</h2><p>Add only the subjects you want to study. Nothing is pre-selected.</p></div><form className="add-row" onSubmit={e => { e.preventDefault(); if (subjectInput.trim() && !subjects.includes(subjectInput.trim())) setSubjects([...subjects, subjectInput.trim()]); setSubjectInput(""); }}><input value={subjectInput} onChange={e => setSubjectInput(e.target.value)} placeholder="Enter a subject name..." /><button className="primary-btn">Add subject</button></form><div className="subject-list">{subjects.length ? subjects.map(s => <div className="subject-row" key={s}><span>▤</span><b>{s}</b><button onClick={() => setSubjects(subjects.filter(x => x !== s))}>Remove</button></div>) : <div className="empty-state">Your subject list is empty. Add your first subject above.</div>}</div></div>}
+        {section === "subjects" && (
+          <section className="panel">
+            <div className="panel-heading">
+              <div>
+                <span className="eyebrow">PERSONALISE YOUR WORKSPACE</span>
+                <h2>My subjects</h2>
+                <p>Add only the subjects you want to study. Nothing is preselected.</p>
+              </div>
+            </div>
+            <div className="inline-controls">
+              <label>
+                Study stream
+                <select value={board} onChange={(event) => setBoard(event.target.value as "ICS" | "FSc")}>
+                  <option value="ICS">ICS</option>
+                  <option value="FSc">FSc</option>
+                </select>
+              </label>
+              {board === "FSc" && (
+                <label>
+                  FSc group
+                  <select value={fscTrack} onChange={(event) => setFscTrack(event.target.value as "Pre-Medical" | "Pre-Engineering")}>
+                    <option>Pre-Medical</option>
+                    <option>Pre-Engineering</option>
+                  </select>
+                </label>
+              )}
+            </div>
+            <div className="add-row">
+              <input
+                value={newSubject}
+                onChange={(event) => setNewSubject(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") addSubject();
+                }}
+                placeholder="Enter a subject name"
+              />
+              <button className="primary-button" onClick={addSubject} type="button">Add subject</button>
+            </div>
+            {subjects.length === 0 ? (
+              <div className="empty-state">
+                <span>▤</span>
+                <h3>Your subject list is empty</h3>
+                <p>Add your first subject above. You decide what belongs here.</p>
+              </div>
+            ) : (
+              <div className="subject-list">
+                {subjects.map((subject) => (
+                  <div className="subject-row" key={subject}>
+                    <span>{subject}</span>
+                    <button className="remove-button" onClick={() => setSubjects((items) => items.filter((x) => x !== subject))} type="button">Remove</button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
 
-        {section === "schedule" && <div className="content"><div className="intro-card"><h2>Your timetable, your rules.</h2><p>Plan your own sessions. Your schedule starts empty.</p></div><div className="empty-state">Your calendar will appear here. Add timetable planning in the next build stage.</div></div>}
+        {section === "chat" && (
+          <section className="panel chat-panel">
+            <div className="panel-heading">
+              <div>
+                <span className="eyebrow">LEARN TOGETHER</span>
+                <h2>General group chat</h2>
+                <p>Messages are visible to signed-in members of this StudyHub project.</p>
+              </div>
+              <span className="online-pill">● GROUP SPACE</span>
+            </div>
+            {!userEmail ? (
+              <div className="empty-state">
+                <span>☏</span>
+                <h3>Sign in to join the conversation</h3>
+                <p>Open Settings to create an account or sign in.</p>
+                <button className="primary-button" onClick={() => setSection("settings")} type="button">Go to settings</button>
+              </div>
+            ) : (
+              <>
+                <div className="message-list">
+                  {loadingChat && <p className="muted">Loading messages...</p>}
+                  {!loadingChat && chatMessages.length === 0 && (
+                    <div className="empty-state compact">
+                      <h3>No messages yet</h3>
+                      <p>Start the conversation with a helpful study question.</p>
+                    </div>
+                  )}
+                  {chatMessages.map((message) => (
+                    <article className="message" key={message.id}>
+                      <div className="message-avatar">{message.user_id ? "M" : "?"}</div>
+                      <div className="message-body">
+                        <div className="message-meta">
+                          <strong>{message.user_id === "current-user" ? "You" : "Member"}</strong>
+                          <time>{new Date(message.created_at).toLocaleString()}</time>
+                        </div>
+                        <p>{message.content}</p>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+                <div className="composer">
+                  <input
+                    value={messageInput}
+                    onChange={(event) => setMessageInput(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") void sendMessage();
+                    }}
+                    placeholder="Write a message..."
+                    maxLength={2000}
+                  />
+                  <button className="primary-button" onClick={() => void sendMessage()} type="button">Send</button>
+                </div>
+              </>
+            )}
+            {chatNotice && <p className="notice">{chatNotice}</p>}
+          </section>
+        )}
 
-        {section === "tests" && <div className="content"><div className="intro-card"><h2>Tests & exams</h2><p>Practice and review your learning.</p></div><div className="empty-state">Your chapter tests, MCQs and mock exams will live here.</div></div>}
+        {section === "settings" && (
+          <section className="panel">
+            <span className="eyebrow">ACCOUNT & PREFERENCES</span>
+            <h2>Settings</h2>
+            <div className="settings-card">
+              <h3>Account</h3>
+              {userEmail ? (
+                <>
+                  <p>Signed in as <strong>{userEmail}</strong></p>
+                  <button className="subtle-button" onClick={() => void signOut()} type="button">Sign out</button>
+                </>
+              ) : (
+                <>
+                  <p>Create an account or sign in to use the group chat.</p>
+                  <label>Email address<input type="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} placeholder="you@example.com" /></label>
+                  <label>Password<input type="password" value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} placeholder="At least 6 characters" /></label>
+                  <div className="button-row">
+                    <button className="primary-button" onClick={() => void signInOrSignUp("signin")} type="button">Sign in</button>
+                    <button className="subtle-button" onClick={() => void signInOrSignUp("signup")} type="button">Create account</button>
+                  </div>
+                </>
+              )}
+              {authNotice && <p className="notice">{authNotice}</p>}
+            </div>
+            <div className="settings-card">
+              <h3>Appearance</h3>
+              <p>Choose the look of your workspace.</p>
+              <button className="subtle-button" onClick={() => setTheme((current) => (current === "dark" ? "light" : "dark"))} type="button">
+                Switch to {theme === "dark" ? "light" : "dark"} mode
+              </button>
+            </div>
+          </section>
+        )}
 
-        {section === "notes" && <div className="content"><div className="intro-card"><h2>Your notes library</h2><p>Keep your study material organized.</p></div><div className="empty-state">Your notes workspace is ready for the next build stage.</div></div>}
-
-        {section === "lectures" && <div className="content"><div className="intro-card"><h2>Lectures</h2><p>Keep recorded lessons in one place.</p></div><div className="empty-state">Lecture library and resource links will be added in the next build stage.</div></div>}
-
-        {section === "chat" && <div className="content chat-layout"><div className="chat-sidebar"><span className="eyebrow">STUDY ROOMS</span><button className="room active"># General</button><button className="room" onClick={() => setChatNotice("Subject rooms can be added after the general room is connected.")}># ICS & FSc</button><button className="room" onClick={() => setChatNotice("Create private study groups in a later build stage.")}>＋ Create a group</button></div><div className="chat-main"><div className="chat-head"><div><h2>General study room</h2><p>Discuss questions and share learning resources.</p></div><span className="member-count">● Study community</span></div><div className="messages">{messages.length ? messages.map(m => <div className="message" key={m.id}><div className="message-avatar">{m.author.slice(0,1)}</div><div><div className="message-meta"><b>{m.author}</b><small>{m.time}</small></div><p>{m.text}</p></div></div>) : <div className="empty-chat"><div>☷</div><b>Your group conversation starts here.</b><p>Connect your Supabase project and sign in to send shared messages.</p></div>}</div><div className="chat-notice">{chatNotice}</div><form className="message-form" onSubmit={e => { e.preventDefault(); sendMessage(); }}><input value={messageInput} onChange={e => setMessageInput(e.target.value)} placeholder="Write a message..." /><button className="primary-btn">Send ↗</button></form></div></div>}
-
-        {section === "progress" && <div className="content"><div className="intro-card"><h2>Your progress, clearly.</h2><p>Track your learning over time without preset targets.</p></div><div className="stat-grid"><div className="stat-card"><span>SUBJECTS ADDED</span><strong>{subjects.length}</strong><small>Across your workspace</small></div><div className="stat-card"><span>STREAK</span><strong>—</strong><small>Not started yet</small></div><div className="stat-card"><span>XP</span><strong>0</strong><small>Earn as you learn</small></div></div></div>}
-
-        {section === "settings" && <div className="content"><div className="intro-card"><h2>Account & preferences</h2><p>Sign in to use shared features such as group chat.</p></div><div className="auth-card"><label>Email address<input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@example.com" /></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder="At least 6 characters" /></label><div className="auth-actions"><button className="primary-btn" onClick={() => signIn("signup")}>Create account</button><button className="outline-btn" onClick={() => signIn("login")}>Sign in</button></div><p className="form-message">{authMessage}</p><small>Authentication becomes active after adding your Supabase project keys.</small></div></div>}
-        <footer>STUDYHUB · A SPACE TO LEARN YOUR WAY</footer>
-      </section>
-    </main>
+        {["schedule", "tests", "notes", "lectures", "progress"].includes(section) && (
+          <section className="panel coming-soon">
+            <span className="feature-icon">✦</span>
+            <span className="eyebrow">STUDYHUB TOOLKIT</span>
+            <h2>{title}</h2>
+            <p>This workspace section is ready for its next build stage. Your personal targets and schedule will stay under your control.</p>
+            <button className="subtle-button" onClick={() => setSection("overview")} type="button">Back to overview</button>
+          </section>
+        )}
+      </main>
+    </div>
   );
 }
