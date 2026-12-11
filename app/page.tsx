@@ -82,7 +82,61 @@ export default function Home() {
   }
 
   useEffect(() => {
+  
+  useEffect(() => {
     if (!supabase || !userEmail || section !== "chat") return;
+
+    let active = true;
+
+    const load = async () => {
+      const { data, error } = await supabase
+        .from("chat_messages")
+        .select("id, content, created_at, user_id")
+        .eq("room", "general")
+        .order("created_at", { ascending: true })
+        .limit(100);
+
+      if (!active) return;
+
+      if (error) {
+        setChatNotice("Chat setup is not complete yet. Run the supplied Supabase SQL setup.");
+      } else {
+        const { data: authData } = await supabase.auth.getUser();
+
+        setMessages((data ?? []).map((m: any) => ({
+          id: m.id,
+          author: m.user_id === authData.user?.id ? "You" : "Member",
+          text: m.content,
+          time: new Date(m.created_at).toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit"
+          })
+        })));
+      }
+    };
+
+    load();
+
+    const channel = supabase
+      .channel("studyhub-general-chat")
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "chat_messages",
+          filter: "room=eq.general"
+        },
+        () => load()
+      )
+      .subscribe();
+
+    return () => {
+      active = false;
+      supabase.removeChannel(channel);
+    };
+  }, [userEmail, section]);
+
     let active = true;
     const load = async () => {
   const load = async () => {
